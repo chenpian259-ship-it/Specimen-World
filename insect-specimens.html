@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>むしラベル 昆虫標本データベース</title>
+<meta name="claude:search" content="昆虫標本の記録アプリ。標本データを登録し、種名・時期・場所で検索、分類一覧から閲覧できる。標本ラベル風のカード表示。">
+<style>
+:root{--bg:#e6ece7;--card:#fff;--ink:#17261f;--sub:#56675e;--acc:#1f6b52;--line:#b9c8be;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#101a15;--card:#1a2821;--ink:#e4efe8;--sub:#9db2a6;--acc:#6cc9a4;--line:#34493e;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#101a15;--card:#1a2821;--ink:#e4efe8;--sub:#9db2a6;--acc:#6cc9a4;--line:#34493e;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,sans-serif}
+main{max-width:720px;margin:auto;padding:16px}
+h1{font:700 24px serif;margin:0}
+nav{display:flex;gap:8px;margin:12px 0}
+button,input,select,textarea{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:8px;width:100%}
+button{cursor:pointer}
+button.on,button.main{background:var(--acc);color:var(--bg);border-color:var(--acc)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.wide{grid-column:1/-1}
+label{font-size:13px;color:var(--sub);display:block}
+input[type=checkbox]{width:auto}
+.tag{background:var(--card);border:1px solid var(--ink);padding:12px;margin:10px 0;font-family:serif;overflow-wrap:anywhere}
+.tag b{font-size:18px}.tag small{display:block;color:var(--sub)}
+.tag button{width:auto;font-size:13px;padding:2px 12px;margin:8px 8px 0 0}
+summary{cursor:pointer;font-weight:700;padding:6px 0}
+details details{margin-left:16px}
+[hidden]{display:none!important}
+</style></head><body><main>
+<h1>むしラベル</h1>
+<small id="status">読み込み中…</small>
+<nav><button data-v="find" class="on">検索</button><button data-v="tree">分類一覧</button><button data-v="add">登録</button></nav>
+
+<section id="find">
+ <div class="grid">
+  <input class="wide" id="qn" placeholder="種名・学名(例:コガネ)">
+  <input class="wide" id="qp" placeholder="場所(例:長野)">
+  <label>開始日<input type="date" id="qf"></label>
+  <label>終了日<input type="date" id="qt"></label>
+  <label class="wide">採集月(年を問わない)<select id="qm"><option value="">すべて</option></select></label>
+ </div>
+ <p id="count"></p><div id="list"></div>
+</section>
+
+<section id="tree" hidden></section>
+
+<section id="add" hidden>
+ <form id="form" class="grid"></form>
+</section>
+</main>
+<script>
+const $=s=>document.querySelector(s);
+const FIELDS=[['name','種名(和名)','text',1],['sci','学名'],['order','目(例:コウチュウ目)','text',1],['family','科(例:コガネムシ科)'],['place','採集地','text',1],['date','採集日','date',1],['time','採集時刻','time'],['lat','緯度(任意)','number'],['lng','経度(任意)','number'],['collector','採集者'],['store','標本保管先'],['method','採集方法'],['note','備考','area']];
+let mine=[],others=[],editing=null,doc=null,ready=false,myId='me';
+
+const form=$('#form');
+for(const [k,t,type='text',req] of FIELDS){
+ const l=document.createElement('label');l.textContent=t+(req?' *':'');
+ const i=document.createElement(type==='area'?'textarea':'input');
+ if(type!=='area')i.type=type;
+ if(type==='number')i.step='any';
+ if(k==='lat'){i.min=-90;i.max=90}
+ if(k==='lng'){i.min=-180;i.max=180}
+ i.name=k;i.required=!!req;i.maxLength=500;
+ if(['note','place','name'].includes(k))l.className='wide';
+ l.append(i);form.append(l);
+}
+form.insertAdjacentHTML('beforeend','<label class="wide"><input type="checkbox" name="blur" checked> 座標をぼかして保存する(希少種の保護。約10km単位)</label><button class="main wide" id="save">標本を保存</button><p class="wide" id="msg"></p>');
+for(let m=1;m<=12;m++)$('#qm').add(new Option(m+'月',String(m).padStart(2,'0')));
+
+// ひらがなでもカタカナの種名に一致させる
+const norm=s=>(s||'').normalize('NFKC').toLowerCase().replace(/[ぁ-ゖ]/g,c=>String.fromCharCode(c.charCodeAt(0)+96));
+const all=()=>[...mine.map(x=>({...x,own:true})),...others].sort((a,b)=>(b.date||'').localeCompare(a.date||''));
+
+function el(tag,text){const e=document.createElement(tag);if(text)e.textContent=text;return e}
+function card(s){
+ const d=el('div');d.className='tag';
+ d.append(el('b',s.name));
+ const sci=el('i',' '+(s.sci||''));d.append(sci);
+ for(const line of [[s.order,s.family].filter(Boolean).join(' / '),s.place+(s.lat!==''&&s.lng!==''?`(${s.lat}, ${s.lng})`:''),[s.date,s.time].join(' '),s.collector&&'採集者:'+s.collector,s.method&&'採集方法:'+s.method,s.store&&'保管:'+s.store,s.note])if(line)d.append(el('small',line));
+ if(s.own){
+  const e=el('button','編集'),r=el('button','削除');
+  e.onclick=()=>{editing=s.id;for(const [k] of FIELDS)form[k].value=s[k]??'';form.blur.checked=s.blur;show('add')};
+  let sure=false;
+  r.onclick=async()=>{if(!sure){sure=true;r.textContent='もう一度押すと削除';return}await persist(mine.filter(x=>x.id!==s.id))};
+  d.append(e,r);
+ }
+ return d;
+}
+function render(){
+ const n=norm($('#qn').value),p=norm($('#qp').value),f=$('#qf').value,t=$('#qt').value,m=$('#qm').value;
+ const hit=all().filter(s=>(norm(s.name).includes(n)||norm(s.sci).includes(n))&&norm(s.place).includes(p)&&(!f||s.date>=f)&&(!t||s.date<=t)&&(!m||(s.date||'').slice(5,7)===m));
+ $('#count').textContent=hit.length?hit.length+'件':'該当する標本はありません。「登録」から追加できます。';
+ $('#list').replaceChildren(...hit.map(card));
+ const groups={};
+ for(const s of all())(((groups[s.order||'未分類']??=Object.create(null))[s.family||'科不明'])??=[]).push(s);
+ const open=new Set([...document.querySelectorAll('#tree details[open]')].map(d=>d.dataset.k));
+ const node=(k,title)=>{const d=el('details');d.dataset.k=k;d.open=open.has(k);d.append(el('summary',title));return d};
+ $('#tree').replaceChildren(...Object.entries(groups).map(([o,fams])=>{
+  const a=node(o,`${o}(${Object.values(fams).flat().length})`);
+  for(const [fam,list] of Object.entries(fams)){const b=node(o+'/'+fam,`${fam}(${list.length})`);b.append(...list.map(card));a.append(b)}
+  return a;
+ }));
+}
+function show(v){
+ for(const s of ['find','tree','add'])$('#'+s).hidden=s!==v;
+ document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));
+}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.v));
+$('#find').oninput=render;
+
+async function persist(next){
+ if(!ready){$('#msg').textContent='読み込み中です。少し待ってください。';return false}
+ try{
+  if(doc)await doc.set({items:next});
+  else localStorage.setItem('specimens',JSON.stringify(next));
+  mine=next;render();return true;
+ }catch(e){$('#msg').textContent='保存できませんでした。通信や権限を確認してください。';return false}
+}
+form.onsubmit=async e=>{
+ e.preventDefault();
+ const s={id:editing||Date.now().toString(36),blur:form.blur.checked};
+ for(const [k] of FIELDS)s[k]=form[k].value.trim();
+ if(s.blur)for(const k of ['lat','lng'])if(s[k]!=='')s[k]=(+s[k]).toFixed(1);
+ if(await persist([s,...mine.filter(x=>x.id!==s.id)])){editing=null;form.reset();$('#msg').textContent='保存しました。'}
+};
+
+(async()=>{
+ const db=await window.claude?.use('db'),user=await window.claude?.use('user');
+ if(db&&user){
+  myId=await user.id();doc=db.doc('boxes/'+myId);
+  db.collection('boxes').onSnapshot(q=>{
+   others=[];let own=[];
+   q.docs.forEach(d=>{const items=d.data().items||[];if(d.id===myId)own=items;else others.push(...items)});
+   mine=own;if(!q.metadata?.fromCache)ready=true;
+   $('#status').textContent='共有データベースに接続中';render();
+  },()=>$('#status').textContent='読み込めませんでした。開き直してください。');
+ }else{
+  try{mine=JSON.parse(localStorage.getItem('specimens'))||[]}catch(e){}
+  ready=true;$('#status').textContent='この端末内に保存中(共有なし)';render();
+ }
+})();
+render();
+</script></body></html>
